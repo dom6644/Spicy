@@ -83,6 +83,8 @@ nav button[data-t=themes]::before{content:"\25D0"}nav button[data-t=shop]::befor
 nav button[data-t=setup]::before{content:"\2699\FE0E"}
 nav button.on{color:var(--text)}
 #q{border-radius:6px;background:var(--text);color:var(--bg);border:0;font-weight:600}
+#launch{position:fixed;inset:0;z-index:50;background:var(--bg);padding:32px 24px;overflow:auto;text-align:center}
+#launch input{margin-top:6px;text-align:center}
 </style>
 <link rel="preconnect" href="https://api.spotify.com"><link rel="preconnect" href="https://i.scdn.co">
 </head>
@@ -127,6 +129,10 @@ nav button.on{color:var(--text)}
 </section>
 
 <section id="t-lib" class="tab">
+  <h2>My Music</h2>
+  <p class="muted">Play songs saved on your phone. Works with a free account, no Premium needed.</p>
+  <p class="row"><label class="btnlike">Pick songs<input type="file" id="locFile" accept="audio/*" multiple hidden></label><button class="ghost" id="locOff">Back to Spotify</button></p>
+  <div id="locList"></div>
   <h2>Your playlists</h2>
   <div id="pls"></div>
   <h3>Recently played</h3>
@@ -589,12 +595,13 @@ let playing = false, cur = null, prog = 0, dur = 0, progAt = 0, seeking = false,
 let likeFor = '', liked = false;
 const fmt = ms => { const t = Math.floor(ms / 1000); return Math.floor(t / 60) + ':' + String(t % 60).padStart(2, '0'); };
 function tick() {
+  if (LOC.on) { prog = audio.currentTime * 1000; dur = (audio.duration || 0) * 1000; playing = !audio.paused; progAt = Date.now(); }
   if (!cur || seeking) return;
   const p = Math.min(dur, prog + (playing ? Date.now() - progAt : 0));
   $('#seek').value = dur ? Math.round(p / dur * 1000) : 0;
   $('#tcur').textContent = fmt(p); $('#ttot').textContent = fmt(dur);
   tickLyrics(p);
-  if (AB.b != null && playing && p >= AB.b && Date.now() - AB.at > 1500) { AB.at = progAt = Date.now(); prog = AB.a; api('/me/player/seek?position_ms=' + AB.a, 'PUT').catch(() => {}); }
+  if (AB.b != null && playing && p >= AB.b && Date.now() - AB.at > 1500) { AB.at = progAt = Date.now(); prog = AB.a; LOC.on ? (audio.currentTime = AB.a / 1000) : api('/me/player/seek?position_ms=' + AB.a, 'PUT').catch(() => {}); }
 }
 setInterval(tick, 500);
 
@@ -773,7 +780,7 @@ let sleepT;
 $('#sleep').onchange = e => {
   clearTimeout(sleepT); const m = +e.target.value; if (!m) return setStatus('');
   const ms = m > 0 ? m * 60000 : Math.max(0, dur - curPos() - 400);
-  sleepT = setTimeout(() => { act('/me/player/pause', 'PUT'); e.target.value = '0'; setStatus('Sleep timer paused the music'); }, ms);
+  sleepT = setTimeout(() => { LOC.on ? audio.pause() : act('/me/player/pause', 'PUT'); e.target.value = '0'; setStatus('Sleep timer paused the music'); }, ms);
   setStatus('Sleep timer set');
 };
 
@@ -814,6 +821,76 @@ async function pcMode(on, takeOver) {
 $('#ex-pc').onchange = e => { EX.pc = e.target.checked; saveEx(); pcMode(EX.pc, true); };
 document.addEventListener('click', () => { if (sdkPlayer && sdkPlayer.activateElement) sdkPlayer.activateElement(); });
 
+// ---------- launcher: shown when the phone opens the saved file instead of the website ----------
+function showLauncher() {
+  const d = document.createElement('div'); d.id = 'launch';
+  d.innerHTML = '<h2>Almost there!</h2><p>This is the copy saved on your phone. Spotify login only works on your Spicafy website.</p>'
+    + '<label>Your GitHub username<input type="text" id="ghUser" placeholder="e.g. coolkid123" autocapitalize="off"></label>'
+    + '<label>Your repository name<input type="text" id="ghRepo" value="spicafy" autocapitalize="off"></label>'
+    + '<p><button id="ghGo">Open my Spicafy website</button></p><p id="ghMsg" class="muted"></p>'
+    + '<p class="muted">On the website, tap \u22EE then Add to Home screen, and use that icon from now on.</p>'
+    + '<p><button class="ghost" id="ghSkip">Just look around (no login)</button></p>';
+  document.body.appendChild(d);
+  $('#ghUser').value = LS.get('ghUser', '');
+  $('#ghGo').onclick = () => {
+    const u = $('#ghUser').value.trim().replace(/^@/, ''), r = $('#ghRepo').value.trim() || 'spicafy';
+    if (!/^[a-z0-9-]+$/i.test(u)) return ($('#ghMsg').textContent = 'Type just your GitHub username (letters, numbers, dashes).');
+    LS.set('ghUser', u);
+    location.href = 'https://' + u.toLowerCase() + '.github.io/' + encodeURIComponent(r) + '/';
+  };
+  $('#ghSkip').onclick = () => d.remove();
+}
+
+// ---------- My Music: play audio files from the phone (no Premium needed) ----------
+const LOC = { on: false, list: [], i: 0, shuf: false, rep: 'off', url: '' }, audio = new Audio();
+const locName = f => f.name.replace(/\.[^.]+$/, '');
+function locRender() {
+  const box = $('#locList'); box.innerHTML = '';
+  LOC.list.forEach((f, i) => box.appendChild(trackRow({ name: (LOC.on && i === LOC.i ? '\u266B ' : '') + locName(f), artists: [{ name: 'On this phone' }] }, () => locPlay(i))));
+  if (!LOC.on) return; const q = $('#queue'); q.innerHTML = '';
+  LOC.list.slice(LOC.i + 1, LOC.i + 11).forEach((f, k) => q.appendChild(trackRow({ name: locName(f), artists: [{ name: 'On this phone' }] }, () => locPlay(LOC.i + 1 + k))));
+}
+function locPlay(i) {
+  const n = LOC.list.length; if (!n) return;
+  if (i >= n) { if (LOC.rep === 'off') return audio.pause(); i = 0; }
+  if (i < 0) i = n - 1;
+  LOC.on = true; LOC.i = i; if (LOC.url) URL.revokeObjectURL(LOC.url);
+  LOC.url = URL.createObjectURL(LOC.list[i]); audio.src = LOC.url; audio.volume = $('#vol').value / 100;
+  audio.play().catch(() => setStatus('Tap play to start'));
+  cur = { id: 'loc' + i, name: locName(LOC.list[i]), artists: [{ name: 'My Music' }] };
+  $('#title').textContent = cur.name; $('#artist').textContent = 'My Music'; setStatus('');
+  $('#art').removeAttribute('src'); $('#art').dataset.u = ''; updateBg(); lyLines = null; $('#lyrics').innerHTML = ''; clearAB();
+  if ('mediaSession' in navigator) navigator.mediaSession.metadata = new MediaMetadata({ title: cur.name, artist: 'Spicafy' });
+  locRender();
+}
+function locNext(d) {
+  const n = LOC.list.length;
+  locPlay(LOC.shuf && d > 0 && n > 1 ? (LOC.i + 1 + Math.floor(Math.random() * (n - 1))) % n : LOC.i + d);
+}
+function locBtn(id) {
+  if (id === 'pp') audio.paused ? audio.play() : audio.pause();
+  else if (id === 'next' || id === 'trash') locNext(1);
+  else if (id === 'prev') audio.currentTime > 3 ? (audio.currentTime = 0) : locNext(-1);
+  else if (id === 'shuf') { LOC.shuf = !LOC.shuf; $('#shuf').classList.toggle('act', LOC.shuf); }
+  else if (id === 'rep') {
+    LOC.rep = { off: 'all', all: 'one', one: 'off' }[LOC.rep];
+    $('#rep').classList.toggle('act', LOC.rep !== 'off'); $('#rep').textContent = LOC.rep === 'one' ? '\u21BB1' : '\u21BB';
+  }
+}
+audio.onended = () => LOC.rep === 'one' ? (audio.currentTime = 0, audio.play()) : locNext(1);
+audio.onplay = audio.onpause = () => { $('#pp').textContent = audio.paused ? '\u25B6\uFE0E' : '\u23F8\uFE0E'; $('#art').classList.toggle('paused', audio.paused); };
+['pp', 'next', 'prev', 'shuf', 'rep', 'like', 'trash'].forEach(id => { const o = $('#' + id).onclick; $('#' + id).onclick = e => LOC.on ? locBtn(id) : o(e); });
+const seekO = $('#seek').onchange; $('#seek').onchange = e => { if (!LOC.on) return seekO(e); audio.currentTime = $('#seek').value / 1000 * dur / 1000; seeking = false; };
+const volO = $('#vol').oninput; $('#vol').oninput = e => LOC.on ? (audio.volume = $('#vol').value / 100) : volO(e);
+const pollO = poll; poll = () => LOC.on ? undefined : pollO();
+if ('mediaSession' in navigator) [['play', 'pp'], ['pause', 'pp'], ['nexttrack', 'next'], ['previoustrack', 'prev']].forEach(([a, id]) => { try { navigator.mediaSession.setActionHandler(a, () => $('#' + id).click()); } catch {} });
+$('#locFile').onchange = e => {
+  const f = [...e.target.files].filter(x => /^audio\//.test(x.type) || /\.(mp3|m4a|aac|wav|ogg|flac|opus)$/i.test(x.name));
+  e.target.value = ''; if (!f.length) return setStatus('No music files picked');
+  LOC.list = f; document.querySelector('nav button[data-t=play]').click(); locPlay(0);
+};
+$('#locOff').onclick = () => { audio.pause(); LOC.on = false; cur = null; likeFor = ''; locRender(); poll(); };
+
 // ---------- setup / tabs ----------
 $('#redir').textContent = REDIRECT;
 $('#cid').value = LS.get('cid', '');
@@ -826,6 +903,7 @@ document.querySelectorAll('nav button').forEach(b => b.onclick = () => {
 });
 
 (async () => {
+  if (/^(file|content):$/.test(location.protocol)) showLauncher();
   applyTheme(theme); initTweaks(); initExtras();
   await handleCallback();
   if (!LS.get('tok')) document.querySelector('nav button[data-t=setup]').click();
